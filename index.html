@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Вишлист</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+:root{--bg:var(--tg-theme-secondary-bg-color,#efeff4);--card:var(--tg-theme-bg-color,#fff);--text:var(--tg-theme-text-color,#111);--hint:var(--tg-theme-hint-color,#8e8e93);--btn:var(--tg-theme-button-color,#2481cc);--btntext:var(--tg-theme-button-text-color,#fff)}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:16px/1.4 -apple-system,system-ui,sans-serif}
+main{max-width:520px;margin:auto;padding:16px 16px 40px}
+h1{font-size:24px;margin:4px 0 16px}
+.card{background:var(--card);border-radius:14px;padding:12px}
+form{display:grid;gap:8px}
+input{width:100%;padding:12px;border:0;border-radius:10px;background:var(--bg);color:var(--text);font-size:16px;outline:none}
+button{border:0;cursor:pointer;font:inherit;color:inherit;background:none}
+.add{padding:12px;border-radius:10px;background:var(--btn);color:var(--btntext);font-weight:600}
+button:disabled{opacity:.5}
+.tabs{display:flex;gap:6px;margin:20px 0 4px}
+.tabs button{flex:1;padding:9px;border-radius:10px;color:var(--hint)}
+.tabs button.on{background:var(--card);color:var(--text);font-weight:600}
+h2{font-size:13px;color:var(--hint);font-weight:500;margin:18px 12px 6px}
+.row{display:flex;align-items:center;gap:4px;padding:4px 0}
+.row span{flex:1;min-width:0;overflow-wrap:anywhere}
+.row button{width:40px;height:40px;border-radius:10px;background:var(--bg);flex:none}
+[hidden]{display:none!important}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chips button{padding:8px 12px;border-radius:999px;background:var(--bg)}
+.chips button.on{background:var(--btn);color:var(--btntext)}
+.person{display:flex;align-items:center;gap:12px;width:100%;text-align:left;background:var(--card);border-radius:14px;padding:12px;margin-top:8px}
+.person i{font-style:normal;font-size:28px}
+.person div{flex:1;min-width:0;overflow-wrap:anywhere}
+.person small{display:block;color:var(--hint)}
+.back{color:var(--btn);padding:6px 0;margin-bottom:4px}
+.danger{display:block;margin:28px auto 0;color:#e5484d;padding:10px}
+.empty{text-align:center;color:var(--hint);margin-top:40px}
+</style>
+</head>
+<body>
+<main>
+<section id="home">
+<h1>🎁 Вишлист</h1>
+<form class="card" id="pform">
+<input id="name" placeholder="Кому хочешь сделать подарок?" maxlength="50" required>
+<div class="chips" id="newrel"></div>
+<button class="add" disabled>Добавить человека</button>
+</form>
+<div id="people"><p class="empty">Загрузка…</p></div>
+</section>
+<section id="detail" hidden>
+<button class="back" id="back">‹ Назад</button>
+<h1 id="title"></h1>
+<div class="chips" id="editrel"></div>
+<form class="card" id="gform" style="margin-top:14px">
+<input id="idea" placeholder="Что подарить" maxlength="300" required>
+<button class="add">Добавить идею</button>
+</form>
+<div class="tabs"><button data-done="0" class="on">Идеи</button><button data-done="1">Подарено</button></div>
+<div id="list"></div>
+<button class="danger" id="remove">Удалить человека</button>
+</section>
+</main>
+<script>
+const tg=window.Telegram&&Telegram.WebApp;
+const cloud=tg&&tg.initData&&tg.isVersionAtLeast('6.9')?tg.CloudStorage:null;
+if(tg){tg.ready();tg.expand()}
+const call=(m,...a)=>new Promise((ok,no)=>cloud[m](...a,(e,r)=>e?no(e):ok(r)));
+const store=cloud?{
+  async all(pre){const k=(await call('getKeys')).filter(x=>x.startsWith(pre));if(!k.length)return[];
+    const v=await call('getItems',k);return k.filter(x=>v[x]).map(x=>JSON.parse(v[x]))},
+  set:(pre,o)=>call('setItem',pre+o.id,JSON.stringify(o)),
+  del:(pre,o)=>call('removeItem',pre+o.id)
+}:{
+  key:p=>p==='g_'?'gifts':'people',
+  async all(p){return JSON.parse(localStorage.getItem(this.key(p))||'[]')},
+  async set(p,o){const a=(await this.all(p)).filter(x=>x.id!==o.id);localStorage.setItem(this.key(p),JSON.stringify([...a,o]))},
+  async del(p,o){localStorage.setItem(this.key(p),JSON.stringify((await this.all(p)).filter(x=>x.id!==o.id)))}
+};
+let gifts=[],people=[],done=false,cur=null,newRel='friend';
+const RELS={friend:['🤝','Друг'],partner:['❤️','Партнёр'],family:['🏠','Семья'],work:['💼','Коллега'],study:['🎓','Одногруппник'],other:['✨','Другое']};
+const $=s=>document.querySelector(s);
+const el=(t,p={},...c)=>{const e=Object.assign(document.createElement(t),p);e.append(...c);return e};
+const say=t=>tg&&tg.initData?tg.showAlert(t):alert(t);
+const ask=t=>new Promise(r=>tg&&tg.initData?tg.showConfirm(t,r):r(confirm(t)));
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+function chips(box,sel,pick){
+  box.replaceChildren(...Object.entries(RELS).map(([k,[i,t]])=>{
+    const b=el('button',{type:'button',textContent:i+' '+t,className:k===sel?'on':''});b.onclick=()=>pick(k);return b}));
+}
+function render(){
+  chips($('#newrel'),newRel,k=>{newRel=k;render()});
+  const p=people.find(x=>x.name===cur);
+  $('#home').hidden=!!p;$('#detail').hidden=!p;
+  if(tg&&tg.initData)p?tg.BackButton.show():tg.BackButton.hide();
+  if(!p){
+    const box=$('#people');box.textContent='';
+    if(!people.length)return box.append(el('p',{className:'empty',textContent:'Добавь первого человека'}));
+    box.append(el('h2',{textContent:'Люди'}));
+    for(const x of [...people].sort((a,b)=>a.name.localeCompare(b.name,'ru'))){
+      const r=RELS[x.rel]||['👤','Не указано'],n=gifts.filter(g=>g.person===x.name&&!g.done).length;
+      const b=el('button',{className:'person'},el('i',{textContent:r[0]}),
+        el('div',{},el('b',{textContent:x.name}),el('small',{textContent:r[1]+' · идей: '+n})),el('span',{textContent:'›'}));
+      b.onclick=()=>open_(x.name);box.append(b);
+    }
+    return;
+  }
+  $('#title').textContent=p.name;
+  chips($('#editrel'),p.rel,k=>run(async()=>{const n={...p,rel:k};await store.set('p_',n);people=people.map(x=>x.id===p.id?n:x)}));
+  document.querySelectorAll('.tabs button').forEach(x=>x.classList.toggle('on',(x.dataset.done==='1')===done));
+  const box=$('#list');box.textContent='';
+  const items=gifts.filter(g=>g.person===p.name&&g.done===done);
+  if(!items.length)return box.append(el('p',{className:'empty',textContent:done?'Пока ничего не подарено':'Идей пока нет'}));
+  const card=el('div',{className:'card',style:'margin-top:12px'});box.append(card);
+  for(const g of items){
+    const t=el('button',{textContent:done?'↩️':'✅',ariaLabel:done?'Вернуть':'Подарено'});
+    t.onclick=()=>run(async()=>{const n={...g,done:!done};await store.set('g_',n);gifts=gifts.map(x=>x.id===g.id?n:x)});
+    const d=el('button',{textContent:'🗑',ariaLabel:'Удалить'});
+    d.onclick=async()=>{if(await ask('Удалить идею?'))run(async()=>{await store.del('g_',g);gifts=gifts.filter(x=>x.id!==g.id)})};
+    card.append(el('div',{className:'row'},el('span',{textContent:g.idea}),t,d));
+  }
+}
+function open_(name){cur=name;done=false;$('#gform').reset();render();scrollTo(0,0)}
+function back(){cur=null;render()}
+$('#back').onclick=back;
+if(tg&&tg.initData)tg.BackButton.onClick(back);
+async function run(f){try{await f();render();return true}catch(e){say('Не получилось: '+e);render();return false}}
+function submit(sel,f){
+  $(sel).onsubmit=async e=>{e.preventDefault();const b=e.target.querySelector('.add');if(b.disabled)return;
+    b.disabled=true;await f(e.target);b.disabled=false};
+}
+submit('#pform',async form=>{
+  let name=$('#name').value.trim();if(!name)return;
+  name=name[0].toUpperCase()+name.slice(1);
+  const old=people.find(x=>x.name.toLowerCase()===name.toLowerCase());
+  if(old){form.reset();return open_(old.name)}
+  const p={id:uid(),name,rel:newRel};
+  if(await run(async()=>{await store.set('p_',p);people.push(p)})){form.reset();newRel='friend';open_(name)}
+});
+submit('#gform',async form=>{
+  const idea=$('#idea').value.trim();if(!idea)return;
+  const g={id:uid(),person:cur,idea,done:false};
+  done=false;
+  if(await run(async()=>{await store.set('g_',g);gifts.push(g)}))form.reset();
+});
+$('#remove').onclick=async()=>{
+  const p=people.find(x=>x.name===cur);
+  if(!await ask('Удалить человека и все идеи для него?'))return;
+  run(async()=>{
+    for(const g of gifts.filter(g=>g.person===p.name)){await store.del('g_',g);gifts=gifts.filter(x=>x.id!==g.id)}
+    await store.del('p_',p);people=people.filter(x=>x.id!==p.id);cur=null;
+  });
+};
+document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>{done=b.dataset.done==='1';render()});
+run(async()=>{
+  gifts=await store.all('g_');people=await store.all('p_');
+  for(const name of new Set(gifts.map(g=>g.person)))
+    if(!people.some(x=>x.name===name)){const p={id:uid(),name,rel:''};await store.set('p_',p);people.push(p)}
+}).then(ok=>{$('#pform .add').disabled=!ok});
+</script>
+</body>
+</html>
